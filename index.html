@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="utf-8"/>
+  <title>GIS - Project</title>
+
+  <!-- Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- PapaParse -->
+  <script src="https://unpkg.com/papaparse@5.4.1/papaparse.min.js"></script>
+
+  <!-- Kanit Font -->
+  <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;600&display=swap" rel="stylesheet">
+
+  <style>
+    html, body { height: 100%; margin: 0; font-family: "Kanit", sans-serif; }
+
+    /* map + leader overlay */
+    #map { position: relative; height: 100%; width: 100%; }
+    #leaders {
+      position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+      pointer-events: none; z-index: 900; overflow: visible; /* สำคัญ: ให้เส้นยื่นได้ */
+    }
+    .leader { position: absolute; pointer-events: none; }
+    .leader svg line{ stroke:#ffffff; stroke-width:2.2; opacity:.9; filter: drop-shadow(0 0 2px rgba(0,0,0,.8)); }
+
+    /* LEGEND */
+    .legend {
+      position: absolute; left: 20px; top: 20px; z-index: 1000;
+      background: rgba(0,0,0,0.55); color: #fff; padding: 10px 12px;
+      border-radius: 10px; backdrop-filter: blur(2px);
+      font-size: 14px; line-height: 1.35;
+    }
+    .legend .row{display:flex; align-items:center; gap:8px; margin:6px 0;}
+    .legend .dot{width:14px; height:14px; border-radius:50%; display:inline-block;}
+    .dot-neg{background:#c23a3a;} .dot-neu{background:#caa92a;} .dot-pos{background:#2a9d52;}
+
+    /* Day dropdown */
+    .day-select {
+      position: absolute; left: 20px; top: 110px; z-index: 1000;
+      background: rgba(0,0,0,0.9); color:#fff; padding: 10px 12px;
+      border-radius: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.25);
+      display:flex; align-items:center; gap:8px; font-size: 14px;
+    }
+    .day-select select{
+      background: rgba(255,255,255,0.1); color:#fff; border:1px solid rgba(255,255,255,.2);
+      padding:6px 10px; border-radius:8px; outline:none;
+    }
+
+    /* Left summary */
+    .left-summary {
+      position: absolute; left: 20px; top: 168px; z-index: 1000; color:#dfe6ef;
+      width: 360px; padding: 4px 0;
+      text-shadow: 0 1px 2px rgba(0,0,0,.6);
+      font-size: 14px;
+      max-height: 60vh; overflow:auto;
+    }
+    .left-summary .item{margin: 10px 0 14px;}
+    .left-summary b{color:#fff}
+    .left-summary .overall{margin-top:14px;}
+
+    /* North arrow */
+    .north {
+      position:absolute; right: 30px; top: 20px; z-index:1000;
+      color:#fff; text-align:center; font-weight:700; letter-spacing:.05em;
+      filter: drop-shadow(0 2px 4px rgba(0,0,0,.4));
+    }
+    .north .arrow{width:0;height:0;border-left:12px solid transparent;border-right:12px solid transparent;border-bottom:28px solid #fff;margin:0 auto 4px;}
+
+    /* Scale */
+    .scale {
+      position:absolute; right: 28px; bottom: 26px; z-index:1000; color:#fff;
+      display:flex; align-items:center; gap:10px; font-size:12px; text-shadow:0 1px 2px rgba(0,1,2,.6);
+    }
+    .bar { height:4px; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.5);}
+    .bar.mi { width:90px;} .bar.km { width:110px;}
+
+    /* Callouts (แสดงครบทุกจุด) */
+    .callouts-wrap{
+      position:absolute; right: 24px; top: 120px; z-index:1000; width: 280px;
+      max-height: 70vh; overflow:auto; display:flex; flex-direction:column; gap:10px;
+      /* ให้ป้องกันเส้นทับตัวอักษรเวลาลากคร่อม */
+      background: transparent;
+    }
+    .callout {
+      color:#fff; font-size: 13px;
+      background: rgba(0,0,0,0.55); padding: 8px 10px; border-radius: 8px;
+      backdrop-filter: blur(2px); line-height: 1.35;
+      border: 1px solid rgba(255,255,255,.12);
+      box-shadow: 0 2px 10px rgba(0,0,0,.25);
+      cursor: pointer;
+    }
+    .callout b{color:#fff}
+  </style>
+</head>
+<body>
+  <div class="legend">
+    <div class="row"><span class="dot dot-neg"></span> Negative</div>
+    <div class="row"><span class="dot dot-neu"></span> Neutral</div>
+    <div class="row"><span class="dot dot-pos"></span> Positive</div>
+  </div>
+  <div class="day-select">
+    <span>เลือกวัน:</span>
+    <select id="daySelect"></select>
+  </div>
+  <div class="left-summary" id="leftSummary"></div>
+  <div class="north"><div class="arrow"></div>N</div>
+  <div class="scale">
+    <div class="bar mi"></div> 20 ไมล์
+    <div class="bar km"></div> 50 กม.
+  </div>
+
+  <!-- leaders อยู่ "ข้างใน" map -->
+  <div id="map">
+    <div id="leaders"></div>
+  </div>
+
+  <div class="callouts-wrap" id="callouts"></div>
+
+  <script>
+    // ---------- Map base ----------
+    const map = L.map('map', { zoomControl: false }).setView([15.3, 104.9], 8);
+
+    const esriImagery = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      { attribution: 'Imagery © Esri' }
+    ).addTo(map);
+
+    const darkOverlay = L.tileLayer(
+      'https://tiles.stadiamaps.com/tiles/alidade_smooth_dark/{z}/{x}/{y}{r}.png',
+      { opacity: 0.18, attribution: '&nbsp;' }
+    ).addTo(map);
+
+    map.createPane('labels');
+    map.getPane('labels').style.zIndex = 650;
+    map.getPane('labels').style.pointerEvents = 'none';
+    const esriLabels = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+      { attribution: '&copy; Esri', pane: 'labels' }
+    ).addTo(map);
+
+    // ---------- State ----------
+    let dayData = {};
+    let circleLayers = [];
+    const leadersRoot = document.getElementById('leaders');
+
+    const scaleFactor = 25;
+    const radiusOf = (count, totalMult=1)=> Math.sqrt(Math.max(0,+count||0))*scaleFactor*totalMult;
+
+    function clearMapCircles(){ circleLayers.forEach(l=>map.removeLayer(l)); circleLayers=[]; }
+    function clearLeaders(){ leadersRoot.innerHTML=''; }
+
+    const fmtNum = n=>(Number(n)||0).toLocaleString();
+    const fmtPct = (n,t)=>((Number(n)||0)/(t||1)*100).toFixed(1)+'%';
+
+    /* แก้ฟ็อนท์ POPUP Handle HTML*/
+    function popupHtml(p){
+      const total=p.TOTAL||(p.NEG+p.NEU+p.POS)||0;
+      return `<div style="min-width:220px">
+        <div style="font-weight:700;font-family:Kanit;">${p.district} (${p.province})</div>
+        <div style="font-family:Kanit;">รวมข้อความ: <b>${fmtNum(total)}</b></div>
+        <div style="margin-top:6px;font-family:Kanit;">
+          <div>NEG: <b>${fmtNum(p.NEG)}</b> (${fmtPct(p.NEG,total)})</div>
+          <div>NEU: <b>${fmtNum(p.NEU)}</b> (${fmtPct(p.NEU,total)})</div>
+          <div>POS: <b>${fmtNum(p.POS)}</b> (${fmtPct(p.POS,total)})</div>
+        </div></div>`;
+    }
+
+    function drawTripleRings(p,totalMult){
+      const content=popupHtml(p);
+      const parts=[['#c23a3a',p.NEG,0.40],['#caa92a',p.NEU,0.50],['#2a9d52',p.POS,0.60]];
+      parts.forEach(([color,val,op])=>{
+        L.circle([p.lat,p.lon],{ radius:radiusOf(val,totalMult), color, fillColor:color, fillOpacity:op, weight:1 })
+          .addTo(map).bindPopup(content);
+      });
+      L.circleMarker([p.lat,p.lon],{ radius:5.5, color:'#fff', weight:2, fill:true, fillColor:'#2a9d52', fillOpacity:1 })
+        .addTo(map).bindPopup(content);
+    }
+
+    function updateLeftSummary(list){
+      const el=document.getElementById('leftSummary');
+      const top=list.slice(0,5).map(p=>{
+        const n=((p.NEG/p.TOTAL)*100||0).toFixed(1), e=((p.NEU/p.TOTAL)*100||0).toFixed(1), s=((p.POS/p.TOTAL)*100||0).toFixed(1);
+        return `<div class="item"><b>${p.province} (${p.district})</b><br/>NEG ${n}% &gt; NEU ${e}% &gt; POS ${s}%</div>`;
+      }).join('');
+      const sum=list.reduce((a,p)=>{a.NEG+=p.NEG; a.NEU+=p.NEU; a.POS+=p.POS; return a;},{NEG:0,NEU:0,POS:0});
+      const total=sum.NEG+sum.NEU+sum.POS||1;
+      const overall=`<div class="overall"><b>ภาพรวม</b><br/>NEG ~${(sum.NEG/total*100).toFixed(1)}% &gt; NEU ~${(sum.NEU/total*100).toFixed(1)}% &gt; POS ~${(sum.POS/total*100).toFixed(1)}%</div>`;
+      el.innerHTML=top+overall;
+    }
+
+    // ---- วาดเส้นโยงสำหรับ "รายการทั้งหมด" ----
+    function drawLeaderLinesFor(list){
+      clearLeaders();
+      requestAnimationFrame(()=>{
+        const mapEl=document.getElementById('map');
+        const mapBox=mapEl.getBoundingClientRect();
+        const calloutsEl=document.getElementById('callouts');
+        const calloutEls=Array.from(calloutsEl.children);
+
+        calloutEls.forEach((boxEl,i)=>{
+          const p=list[i]; if(!p) return; // จับคู่ตามลำดับเดียวกับที่เราสร้างกล่อง
+
+          // พิกัดบนแผนที่ (relative to map container)
+          const pt=map.latLngToContainerPoint([p.lat,p.lon]);
+          const x1=pt.x, y1=pt.y;
+
+          // จุด anchor ของกล่อง (กึ่งกลางแนวตั้ง, ขอบซ้าย)
+          const box=boxEl.getBoundingClientRect();
+          const x2=box.left - mapBox.left;
+          const y2=(box.top + box.height/2) - mapBox.top;
+
+          // วาด segment
+          const left=Math.min(x1,x2), top=Math.min(y1,y2);
+          const width=Math.abs(x2-x1), height=Math.abs(y2-y1);
+
+          const seg=document.createElement('div');
+          seg.className='leader';
+          seg.style.left=left+'px';
+          seg.style.top=top+'px';
+          seg.style.width=(width||1)+'px';
+          seg.style.height=(height||1)+'px';
+          seg.innerHTML=`<svg width="${width||1}" height="${height||1}">
+            <line x1="${x1-left}" y1="${y1-top}" x2="${x2-left}" y2="${y2-top}" />
+          </svg>`;
+          leadersRoot.appendChild(seg);
+        });
+      });
+    }
+
+    function updateCallouts(list){
+      // โชว์ "ทุกจุด" ของวันนั้น
+      const c=document.getElementById('callouts');
+      c.innerHTML=list.map(p=>`
+        <div class="callout">
+          <b>${p.district}</b> (${p.province})<br/>
+          Total MSG ${fmtNum(p.TOTAL)}<br/>
+          NEG (n) ${fmtNum(p.NEG)}<br/>
+          NEU (n) ${fmtNum(p.NEU)}<br/>
+          POS (n) ${fmtNum(p.POS)}
+        </div>`).join('');
+
+      // คลิกกล่อง → fly + popup
+      Array.from(c.children).forEach((boxEl,i)=>{
+        boxEl.addEventListener('click',()=>{
+          const p=list[i]; if(!p)return;
+          map.flyTo([p.lat,p.lon],10,{duration:0.6});
+          L.popup({maxWidth:280}).setLatLng([p.lat,p.lon]).setContent(popupHtml(p)).openOn(map);
+        });
+      });
+
+      // วาดเส้นเชื่อมให้ "ครบทุกกล่อง"
+      drawLeaderLinesFor(list);
+    }
+
+    function renderDay(dateStr){
+      const list=(dayData[dateStr]||[]).slice().sort((a,b)=>b.TOTAL-a.TOTAL);
+      clearMapCircles();
+      updateLeftSummary(list);
+      updateCallouts(list);
+
+      const maxTotal=Math.max(...list.map(p=>p.TOTAL),1);
+      list.forEach(p=>drawTripleRings(p,Math.sqrt(p.TOTAL/maxTotal)));
+
+      if(list.length) map.fitBounds(list.map(p=>[p.lat,p.lon]),{padding:[60,60]});
+    }
+
+    function populateDayDropdown(){
+      const sel=document.getElementById('daySelect');
+      const days=Object.keys(dayData).sort();
+      sel.innerHTML=days.map(d=>`<option value="${d}">${d}</option>`).join('');
+      sel.onchange=e=>renderDay(e.target.value);
+      if(days.length){ sel.value=days[0]; renderDay(days[0]); }
+    }
+
+    // redraw เส้นเมื่อซูม/แพน/รีไซส์/เลื่อนกล่องขวา
+    function redrawLeadersForCurrentDay(){
+      const sel=document.getElementById('daySelect');
+      if(!sel.value) return;
+      const list=(dayData[sel.value]||[]).slice().sort((a,b)=>b.TOTAL-a.TOTAL);
+      drawLeaderLinesFor(list);
+    }
+    map.on('move zoom', ()=> requestAnimationFrame(redrawLeadersForCurrentDay));
+    window.addEventListener('resize', ()=> requestAnimationFrame(redrawLeadersForCurrentDay));
+    document.getElementById('callouts').addEventListener('scroll', ()=> requestAnimationFrame(redrawLeadersForCurrentDay));
+
+    // ---------- Load CSV ----------
+    Papa.parse('./points.csv',{
+      download:true,header:true,skipEmptyLines:true,
+      complete:(res)=>{
+        const rows=res.data, byKey=new Map();
+        const normLabel=v=>{
+          v=(v||'').toString().trim().toUpperCase();
+          if(v==='NEGATIVE')v='NEG'; if(v==='NEUTRAL')v='NEU'; if(v==='POSITIVE')v='POS';
+          if(!['NEG','NEU','POS'].includes(v))v='NEU'; return v;
+        };
+        rows.forEach(r=>{
+          const date=(r.date||'').trim(),province=(r.province||'').trim(),district=(r.district||'').trim();
+          const lat=parseFloat(r.lat),lon=parseFloat(r.lon),label=normLabel(r.label3||r.label_str);
+          if(!date||!district||Number.isNaN(lat)||Number.isNaN(lon))return;
+          const key=`${date}|${province}|${district}|${lat}|${lon}`;
+          if(!byKey.has(key))byKey.set(key,{date,province,district,lat,lon,NEG:0,NEU:0,POS:0});
+          byKey.get(key)[label]+=1;
+        });
+        dayData={};
+        for(const obj of byKey.values()){ obj.TOTAL=obj.NEG+obj.NEU+obj.POS; (dayData[obj.date] ||= []).push(obj); }
+        Object.keys(dayData).forEach(d=>dayData[d].sort((a,b)=>b.TOTAL-a.TOTAL));
+        populateDayDropdown();
+      }
+    });
+  </script>
+</body>
+</html>
